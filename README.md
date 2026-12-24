@@ -192,6 +192,8 @@ setup/pi-user-data.sh --rpi 5 --hostname rti-fsp-pi5 \
 # -> setup/images/rti-fsp-pi5.img; setup/images/base-rti-rpi5.img is unchanged
 ```
 
+The base is Ubuntu Server 24.04; with `--os raspios` it is Raspberry Pi OS Lite.
+
 See [setup/README.md](setup/README.md#writing-an-image-to-an-sd-card-or-ssd).
 
 ## Repository layout

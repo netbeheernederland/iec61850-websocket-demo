@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Bake a golden image: Ubuntu cloud image + docker, avahi/nss-mdns, Kea
+# Bake a golden image: Ubuntu cloud image (or, for a Pi, Ubuntu's Pi image or
+# Raspberry Pi OS Lite with --os raspios) + docker, avahi/nss-mdns, Kea
 # (DHCPv4 + DDNS) and BIND preinstalled, so per-node cloud-init never has to
 # touch apt (fast, deterministic, works even if the VM has no outbound DNS at
 # boot). Kea and BIND stay disabled; only the edge's cloud-init enables them.
@@ -9,26 +10,28 @@ load_config
 parse_image_target "$@"
 need qemu-img
 
-# Raspberry Pi images are ARM64. On an ARM64 host virt-customize runs them
+# Raspberry Pi images are ARM64. On an ARM64 host virt-customize runs Ubuntu's
 # natively; elsewhere we chroot into the image through qemu-user emulation.
+# Raspberry Pi OS always takes the chroot: its root partition is too full to
+# install anything before it is grown, which only the chroot path does.
 CUSTOMIZE=virt-customize
 if [[ "$IMAGE_TARGET" != vm ]]; then
   need xz
   case "$(uname -m)" in
-    aarch64|arm64) ;;
-    *) CUSTOMIZE=chroot ;;
+    aarch64|arm64) EMULATE=0 ;;
+    *) EMULATE=1; CUSTOMIZE=chroot ;;
   esac
-  sums="${IMAGES_DIR}/SHA256SUMS.${UBUNTU_RELEASE}.${IMAGE_TARGET}"
-  [[ -f "$sums" ]] || die "run ./download-images.sh --rpi ${IMAGE_TARGET#rpi} first"
-  resolve_image_name "$sums"
+  [[ "$IMAGE_TARGET" != raspios ]] || CUSTOMIZE=chroot
+  [[ -f "$IMAGE_SUMS" ]] || die "run ./download-images.sh ${IMAGE_ARGS} first"
 fi
+resolve_image_name "$IMAGE_SUMS"
 
 if [[ "$CUSTOMIZE" == chroot ]]; then
   need sudo; need losetup; need parted; need e2fsck; need resize2fs; need chroot
   # The F (fix-binary) flag lets the kernel use the host's emulator from
   # inside the chroot without copying it into the image.
   binfmt=/proc/sys/fs/binfmt_misc/qemu-aarch64
-  [[ -r "$binfmt" ]] && grep -qx enabled "$binfmt" && grep -q '^flags:.*F' "$binfmt" \
+  [[ "$EMULATE" == 0 ]] || { [[ -r "$binfmt" ]] && grep -qx enabled "$binfmt" && grep -q '^flags:.*F' "$binfmt"; } \
     || die "ARM64 emulation not registered. On Ubuntu run: sudo apt install qemu-user-static ; then rerun this script (see README.md)."
 else
   need virt-customize
@@ -69,8 +72,42 @@ ${FLASH_KERNEL_CMD}
 rm -f /etc/machine-id && touch /etc/machine-id
 echo rti-base > /etc/hostname
 "
+
+# The same for Raspberry Pi OS Lite, with its differences:
+# - Debian's packages: docker-cli and docker-compose (the "docker compose"
+#   plugin) are separate, and there is no flash-kernel; the raspi-firmware
+#   kernel hooks copy a new kernel and initramfs to /boot/firmware themselves.
+# - SSH, I2C and SPI are off by default. Ubuntu's image has all three on, and
+#   dr-panel needs I2C and SPI.
+# - userconfig.service asks for a user name on the console and keeps the boot
+#   waiting for it; cloud-init creates the user here.
+# - machine-id must say "uninitialized", not be empty: only then does systemd
+#   see a first boot, which makes new SSH host keys and grows the filesystem.
+#   A first boot also applies the unit presets, whose default is to enable, so
+#   the services to keep off are listed in a preset too.
+RASPIOS_GUEST_SCRIPT="
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold dist-upgrade
+apt-get -y install docker.io docker-cli docker-compose avahi-daemon libnss-mdns ${EDGE_PACKAGES} ${RPI_PACKAGES}
+apt-get clean
+docker compose version
+mkdir -p /etc/systemd/system-preset
+printf 'disable %s.service\n' userconfig ${EDGE_SERVICES} > /etc/systemd/system-preset/10-rti.preset
+systemctl enable docker ssh avahi-daemon rti-issue.timer
+systemctl disable userconfig ${EDGE_SERVICES}
+sed -ri 's/^#(dtparam=(i2c_arm|spi)=on)\$/\1/' /boot/firmware/config.txt
+grep -qx dtparam=i2c_arm=on /boot/firmware/config.txt
+grep -qx dtparam=spi=on /boot/firmware/config.txt
+echo i2c-dev > /etc/modules-load.d/i2c-dev.conf
+rm -f /etc/ssh/ssh_host_*_key*
+echo uninitialized > /etc/machine-id
+echo rti-base > /etc/hostname
+"
+
 # Headroom for the upgrade and docker; the root partition only has ~1 GB
-# free. cloud-init still grows it to fill the SD card on first boot.
+# free (Raspberry Pi OS: ~300 MB). It still grows to fill the SD card or SSD
+# on first boot.
 RPI_IMAGE_GROW="${RPI_IMAGE_GROW:-2G}"
 
 RPI_MNT=
@@ -88,16 +125,18 @@ rpi_chroot_cleanup() {
   fi
 }
 
-# Loop-mount the raw Pi image and run RPI_GUEST_SCRIPT in a chroot, with the
-# kernel's binfmt_misc handing ARM64 binaries to qemu-user.
+# Loop-mount the raw Pi image and run its guest script in a chroot; on a
+# non-ARM64 host the kernel's binfmt_misc hands ARM64 binaries to qemu-user.
 customize_rpi_chroot() {
-  local img="$1"
+  local img="$1" guest_script="$RPI_GUEST_SCRIPT"
+  [[ "$IMAGE_TARGET" != raspios ]] || guest_script="$RASPIOS_GUEST_SCRIPT"
   log "growing ${img} by ${RPI_IMAGE_GROW}"
   truncate -s "+${RPI_IMAGE_GROW}" "$img"
   parted -s "$img" resizepart 2 100%
 
   log "sudo is needed to loop-mount the image and chroot into it"
-  sudo -v || die "sudo is required for Raspberry Pi builds on a non-ARM64 host"
+  # sudo -v asks for a password even where NOPASSWD would not, so try first.
+  sudo -n true 2>/dev/null || sudo -v || die "sudo is required to build this Raspberry Pi image"
   trap rpi_chroot_cleanup EXIT
   RPI_LOOP="$(sudo losetup -Pf --show "$img")"
   sudo e2fsck -pf "${RPI_LOOP}p2" || (( $? == 1 ))  # 1 = fixed, still fine
@@ -109,10 +148,14 @@ customize_rpi_chroot() {
   sudo mount "${RPI_LOOP}p1" "${RPI_MNT}/boot/firmware"
   local d
   for d in dev dev/pts proc sys; do sudo mount --bind "/${d}" "${RPI_MNT}/${d}"; done
-  # /etc/resolv.conf in the image links into /run; give it the host's resolver.
+  # Give the chroot the host's resolver. Ubuntu's /etc/resolv.conf links into
+  # /run; Raspberry Pi OS has a plain file, covered for the build only.
   sudo mount -t tmpfs tmpfs "${RPI_MNT}/run"
   sudo mkdir -p "${RPI_MNT}/run/systemd/resolve"
   sudo cp -L /etc/resolv.conf "${RPI_MNT}/run/systemd/resolve/stub-resolv.conf"
+  if [[ "$IMAGE_TARGET" == raspios ]]; then
+    sudo mount --bind "${RPI_MNT}/run/systemd/resolve/stub-resolv.conf" "${RPI_MNT}/etc/resolv.conf"
+  fi
   sudo install -m 0755 "${SETUP_DIR}/base/rti-issue" "${RPI_MNT}/usr/local/sbin/"
   sudo install -m 0644 "${SETUP_DIR}/base/rti-issue.service" "${SETUP_DIR}/base/rti-issue.timer" \
     "${RPI_MNT}/etc/systemd/system/"
@@ -120,19 +163,23 @@ customize_rpi_chroot() {
   printf '#!/bin/sh\nexit 101\n' | sudo tee "${RPI_MNT}/usr/sbin/policy-rc.d" >/dev/null
   sudo chmod 0755 "${RPI_MNT}/usr/sbin/policy-rc.d"
 
-  log "installing packages under ARM64 emulation (needs network; expect 20+ minutes)"
+  if [[ "$EMULATE" == 1 ]]; then
+    log "installing packages under ARM64 emulation (needs network; expect 20+ minutes)"
+  else
+    log "installing packages (needs network; takes a few minutes)"
+  fi
   sudo chroot "$RPI_MNT" /usr/bin/env -i \
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     HOME=/root LANG=C.UTF-8 \
-    /bin/bash -euo pipefail -c "$RPI_GUEST_SCRIPT"
+    /bin/bash -euo pipefail -c "$guest_script"
 
   rpi_chroot_cleanup
   trap - EXIT
 }
 
-src="${IMAGES_DIR}/${UBUNTU_IMAGE}"
+src="${IMAGES_DIR}/${SOURCE_IMAGE}"
 out="$IMAGE_BASE_OUTPUT"
-[[ -f "$src" ]] || die "run ./download-images.sh first (${src} missing)"
+[[ -f "$src" ]] || die "run ./download-images.sh${IMAGE_ARGS:+ ${IMAGE_ARGS}} first (${src} missing)"
 
 # Ubuntu may install host kernels readable only by root. Supermin needs one
 # to boot its appliance; catch this before replacing the existing base image.
@@ -166,7 +213,7 @@ image_ready() {
   if [[ "$IMAGE_TARGET" != vm ]]; then
     # The stock Pi user-data has no usable SSH login; pi-user-data.sh makes a
     # per-Pi copy of this base with one.
-    warn "no SSH login yet: run ./pi-user-data.sh --rpi ${IMAGE_TARGET#rpi} --hostname <name> and flash images/<name>.img"
+    warn "no SSH login yet: run ./pi-user-data.sh ${IMAGE_ARGS} --hostname <name> and flash images/<name>.img"
   fi
 }
 
