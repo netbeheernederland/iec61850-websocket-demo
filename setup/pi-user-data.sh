@@ -2,15 +2,17 @@
 # Put a login on a Raspberry Pi: write cloud-init user-data to the boot
 # partition that creates ${VM_USER} with SSH_PUBKEY, sudo, docker and i2c, and sets
 # the hostname. The stock Ubuntu user-data only has `ubuntu` with password SSH
-# login disabled, so without this a flashed Pi cannot be reached.
+# login disabled, and Raspberry Pi OS has no usable login at all, so without
+# this a flashed Pi cannot be reached.
 #
 #   ./pi-user-data.sh --rpi 5 [--hostname rti-pi5]   # images/base-rti-rpi5.img -> images/rti-pi5.img
+#   ./pi-user-data.sh --os raspios [--hostname rti-pi] # images/base-rti-raspios.img (Pi 3, 4 and 5) -> images/rti-pi.img
 #   ./pi-user-data.sh --image FILE [--hostname NAME]  # any raw Pi image -> images/NAME.img
 #   ./pi-user-data.sh --boot-dir DIR [--hostname NAME] # a flashed card's mounted system-boot, in place
-#   ... --out FILE                                     # with --rpi/--image: write the new image here
+#   ... --out FILE                                     # with --rpi/--os/--image: write the new image here
 #   ... --role so|fsp [--plugins LIST] [--cp CP] [--port PORT] [--model FILE]   # also start a role on first boot
 #
-# With --rpi or --image the base image is left alone: the script writes a copy
+# With --rpi, --os or --image the base image is left alone: the script writes a copy
 # for this one Pi (default images/<hostname>.img, replaced if it exists) and
 # flashes that. Rerun it for each Pi; the base stays reusable.
 #
@@ -27,20 +29,23 @@ source "$(dirname "$0")/lib/common.sh"
 load_config
 
 usage() {
-  sed -n '7,11s/^#  //p' "$0"
+  sed -n '/^#   .*pi-user-data.sh --rpi/,/^#   .*--role so/s/^#  //p' "$0"
   exit "${1:-0}"
 }
 
 STAGE_SCRIPT="${SETUP_DIR}/../scripts/stage-rti-role.sh"
 
-image= boot_dir= hostname= out=
+image= boot_dir= hostname= out= os=ubuntu rpi=
 stage_args=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --rpi)
       [[ $# -ge 2 ]] || die "--rpi requires 3, 4 or 5"
-      case "$2" in 3|4|5) ;; *) die "unsupported Raspberry Pi model: $2 (choose 3, 4 or 5)" ;; esac
-      image="${IMAGES_DIR}/base-rti-rpi$2.img"; hostname="${hostname:-rti-pi$2}"
+      case "$2" in 3|4|5) rpi="$2" ;; *) die "unsupported Raspberry Pi model: $2 (choose 3, 4 or 5)" ;; esac
+      shift 2 ;;
+    --os)
+      [[ $# -ge 2 ]] || die "--os requires ubuntu or raspios"
+      case "$2" in ubuntu|raspios) os="$2" ;; *) die "unsupported OS: $2 (choose ubuntu or raspios)" ;; esac
       shift 2 ;;
     --image)    [[ $# -ge 2 ]] || die "--image requires a file"; image="$2"; shift 2 ;;
     --boot-dir) [[ $# -ge 2 ]] || die "--boot-dir requires a directory"; boot_dir="$2"; shift 2 ;;
@@ -52,9 +57,16 @@ while [[ $# -gt 0 ]]; do
     *) die "unknown argument: $1 (use --help)" ;;
   esac
 done
+# The base image; --image and --boot-dir name their target themselves.
+if [[ "$os" == raspios || -n "$rpi" ]]; then
+  [[ -z "$image" ]] || die "use either --rpi/--os or --image, not both"
+  if [[ "$os" == raspios ]]; then image="${IMAGES_DIR}/base-rti-raspios.img"
+  else image="${IMAGES_DIR}/base-rti-rpi${rpi}.img"; fi
+  hostname="${hostname:-rti-pi${rpi}}"
+fi
 [[ -n "$image" || -n "$boot_dir" ]] || usage 1
-[[ -z "$image" || -z "$boot_dir" ]] || die "use either --rpi/--image or --boot-dir, not both"
-[[ -z "$out" || -z "$boot_dir" ]] || die "--out is for --rpi/--image; --boot-dir writes in place"
+[[ -z "$image" || -z "$boot_dir" ]] || die "use either --rpi/--os/--image or --boot-dir, not both"
+[[ -z "$out" || -z "$boot_dir" ]] || die "--out is for --rpi/--os/--image; --boot-dir writes in place"
 hostname="${hostname:-rti-pi}"
 [[ "$hostname" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "invalid hostname: ${hostname}"
 if [[ -n "$image" ]]; then
@@ -133,15 +145,12 @@ runcmd:
 EOF
 fi
 
-# Keep the existing meta-data (dsmode etc.) and its key spelling; only the
-# instance id changes.
+# Keep the existing meta-data (dsmode etc.) but give it a new instance id.
+# Pi images ship the key as instance_id, which cloud-init's NoCloud ignores:
+# it only reads instance-id, so write that one.
 new_meta() { # <in> <out>
-  local id; id="${hostname}-$(date +%Y%m%d%H%M%S)"
-  if grep -qE '^instance[_-]id:' "$1"; then
-    sed -E "s/^(instance[_-]id:).*/\\1 ${id}/" "$1" > "$2"
-  else
-    { cat "$1"; printf 'instance-id: %s\n' "$id"; } > "$2"
-  fi
+  { grep -vE '^instance[_-]id:' "$1" || true
+    printf 'instance-id: %s-%s\n' "$hostname" "$(date +%Y%m%d%H%M%S)"; } > "$2"
 }
 
 if [[ -n "$boot_dir" ]]; then

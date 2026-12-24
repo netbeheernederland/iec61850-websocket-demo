@@ -16,23 +16,46 @@ die()  { printf '%sxx%s  %s\n' "$c_r" "$c_0" "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"; }
 
 # Shared target selection for downloading and baking base images.
+#   IMAGE_TARGET  vm, rpi3, rpi4, rpi5 (Ubuntu) or raspios (all Pi models)
+#   IMAGE_ARGS    the arguments that select this target, for messages
+#   IMAGE_SUMS    the downloaded checksum manifest
 parse_image_target() {
+  local os=ubuntu rpi=
   IMAGE_TARGET=vm
+  IMAGE_ARGS=
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --rpi)
         [[ $# -ge 2 ]] || die "--rpi requires 3, 4 or 5"
-        case "$2" in 3|4|5) IMAGE_TARGET="rpi$2" ;; *) die "unsupported Raspberry Pi model: $2 (choose 3, 4 or 5)" ;; esac
+        case "$2" in 3|4|5) rpi="$2" ;; *) die "unsupported Raspberry Pi model: $2 (choose 3, 4 or 5)" ;; esac
+        shift 2 ;;
+      --os)
+        [[ $# -ge 2 ]] || die "--os requires ubuntu or raspios"
+        case "$2" in ubuntu|raspios) os="$2" ;; *) die "unsupported OS: $2 (choose ubuntu or raspios)" ;; esac
         shift 2 ;;
       -h|--help)
-        printf 'Usage: %s [--rpi 3|4|5]\nDefault: amd64 VM image. --rpi selects a flashable ARM64 Raspberry Pi image.\n' "$(basename "$0")"
+        printf 'Usage: %s [--rpi 3|4|5] [--os ubuntu|raspios]\n' "$(basename "$0")"
+        printf 'Default: amd64 Ubuntu VM image. --rpi selects a flashable ARM64 Ubuntu image for a Raspberry Pi.\n'
+        printf -- '--os raspios selects Raspberry Pi OS Lite; its one image serves Pi 3, 4 and 5, so --rpi is optional.\n'
         exit 0 ;;
       *) die "unknown argument: $1 (use --help)" ;;
     esac
   done
   IMAGE_BASE_OUTPUT="${IMAGES_DIR}/base-rti.qcow2"
   IMAGE_FORMAT=qcow2
-  if [[ "$IMAGE_TARGET" != vm ]]; then
+  if [[ "$os" == raspios ]]; then
+    IMAGE_TARGET=raspios
+    IMAGE_ARGS="--os raspios"
+  elif [[ -n "$rpi" ]]; then
+    IMAGE_TARGET="rpi${rpi}"
+    IMAGE_ARGS="--rpi ${rpi}"
+  fi
+  IMAGE_SUMS="${IMAGES_DIR}/SHA256SUMS.${UBUNTU_RELEASE}.${IMAGE_TARGET}"
+  if [[ "$IMAGE_TARGET" == raspios ]]; then
+    IMAGE_SUMS="${IMAGES_DIR}/SHA256SUMS.raspios"
+    IMAGE_BASE_OUTPUT="${IMAGES_DIR}/base-rti-raspios.img"
+    IMAGE_FORMAT=raw
+  elif [[ "$IMAGE_TARGET" != vm ]]; then
     UBUNTU_ARCH=arm64
     UBUNTU_BASE_URL="$RPI_BASE_URL"
     IMAGE_BASE_OUTPUT="${IMAGES_DIR}/base-rti-${IMAGE_TARGET}.img"
@@ -40,18 +63,24 @@ parse_image_target() {
   fi
 }
 
-# Resolve the current point-release filename from Ubuntu's checksum manifest.
+# Set SOURCE_IMAGE, the file name of the image to download, from the checksum
+# manifest: the current point release for Ubuntu's Pi images, the only entry
+# for Raspberry Pi OS.
 resolve_image_name() {
   local manifest="$1"
-  if [[ "$IMAGE_TARGET" != vm ]]; then
-    UBUNTU_IMAGE="$(awk -v release="$UBUNTU_RELEASE" '
+  SOURCE_IMAGE="$UBUNTU_IMAGE"
+  if [[ "$IMAGE_TARGET" == raspios ]]; then
+    SOURCE_IMAGE="$(awk '{ sub(/^\*/, "", $2); print $2; exit }' "$manifest")"
+    [[ "$SOURCE_IMAGE" =~ ^[A-Za-z0-9._-]+\.img\.xz$ ]] || die "no Raspberry Pi OS image in ${manifest}"
+  elif [[ "$IMAGE_TARGET" != vm ]]; then
+    SOURCE_IMAGE="$(awk -v release="$UBUNTU_RELEASE" '
       { name=$2; sub(/^\*/, "", name)
         prefix="ubuntu-" release
         if (index(name, prefix)==1 &&
             substr(name, length(prefix)+1) ~ /^[.-]/ &&
             name ~ /-preinstalled-server-arm64\+raspi\.img\.xz$/) print name
       }' "$manifest" | sort -V | tail -n 1)"
-    [[ -n "$UBUNTU_IMAGE" ]] || die "no Raspberry Pi server image for Ubuntu ${UBUNTU_RELEASE} in manifest"
+    [[ -n "$SOURCE_IMAGE" ]] || die "no Raspberry Pi server image for Ubuntu ${UBUNTU_RELEASE} in manifest"
   fi
 }
 

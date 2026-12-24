@@ -62,7 +62,7 @@ Key differences from the root compose stack:
 setup/
   roles.env          # image, network, per-role sizing + tarball payload
   nodes.env          # the fleet: one line per VM
-  download-images.sh # fetch + verify the Ubuntu cloud image
+  download-images.sh # fetch + verify the Ubuntu cloud image (--rpi, --os raspios: a Pi image)
   build-base.sh      # -> images/base-rti.qcow2 (docker, avahi, Kea, BIND baked in)
   build-tarballs.sh  # docker save rti-* -> images/*.tar
   render.sh          # certs + templates -> build/<node>/{user-data,meta-data,spec,compose.yaml}
@@ -100,11 +100,13 @@ The build also requires:
   (`--rpi 3`, `--rpi 4` or `--rpi 5`) build natively with libguestfs on an
   ARM64 host, or on an x86-64 host through `qemu-user-static` emulation
   and `sudo` (see [Raspberry Pi base images](#raspberry-pi-3-4-and-5-base-images)).
+  Raspberry Pi OS Lite (`--os raspios`) needs `sudo` on both.
 * Internet access and working DNS for package installation inside the image.
 * Writable space in `setup/images/`; allow roughly 10–15 GB for downloading
   and building one target, with additional space for each retained image.
 * The source image downloaded first with `./download-images.sh`, using the
-  same `--rpi` argument as the build when selecting a Raspberry Pi model.
+  same `--rpi` or `--os` argument as the build when selecting a Raspberry Pi
+  image.
 
 Host Docker, an SSH public key and the libvirt fleet tools are required for
 later setup stages; they are not prerequisites for `build-base.sh` itself.
@@ -233,6 +235,33 @@ How the image is customised depends on the host:
 On both paths `flash-kernel` is rerun after the upgrade, so any newer
 kernel and initrd are copied to the boot partition.
 
+#### Raspberry Pi OS Lite instead of Ubuntu
+
+Ubuntu is the default. Add `--os raspios` to each step to use Raspberry Pi OS
+Lite (64-bit, Debian 13) as the base instead:
+
+```bash
+./download-images.sh --os raspios
+./build-base.sh --os raspios                      # images/base-rti-raspios.img
+./pi-user-data.sh --os raspios --hostname rti-pi5 # images/rti-pi5.img
+```
+
+One image serves Pi 3, 4 and 5, so `--rpi` is optional here and only changes
+the default hostname. The per-Pi image has the same login, hostname and
+`--role` options as with Ubuntu, and is flashed to an SD card or SSD the same
+way. The differences are in the build:
+
+* The downloader takes the newest release and verifies it against the
+  `.sha256` published with it. Set `RASPIOS_URL` to the URL of a specific
+  `.img.xz` to pin a release.
+* It always builds in a chroot with `sudo`, on ARM64 hosts too (without
+  emulation there), because the root partition has to grow before anything
+  fits.
+* Docker and Compose come from Debian (`docker.io`, `docker-cli`,
+  `docker-compose`), so their versions differ from Ubuntu's.
+* SSH, I2C and SPI, off by default in Raspberry Pi OS, are switched on, and
+  its first-boot dialog asking for a user name is switched off.
+
 These commands bake the base OS and packages. The boot partition still has
 Ubuntu's stock cloud-init, whose only user is `ubuntu`, with password SSH
 login disabled, so make an image with a login for each Pi:
@@ -248,7 +277,7 @@ is never changed, so one `build-base.sh` serves every Pi; rerunning for the
 same hostname replaces its image. Each copy takes the base image's size on
 disk (about 4 GB). Add `--role` to have the Pi start its role on first boot
 too (see the next section). For a card that is already flashed, mount its
-`system-boot` partition and pass `--boot-dir <mountpoint>` instead; that
+`system-boot` partition (`bootfs` on Raspberry Pi OS) and pass `--boot-dir <mountpoint>` instead; that
 writes in place, and also changes the meta-data instance id so cloud-init
 applies it on the next boot. The Pi takes its address by DHCP on `eth0`; it then answers as
 `<hostname>.local`.
@@ -300,6 +329,23 @@ later from a workstation with `../scripts/deploy-rti-demo.sh` (see the
 [repository README](../README.md)); that is also how to update a Pi that
 already runs its role. Both use `../scripts/stage-rti-role.sh` to put the
 role's files together.
+
+#### Booting from an SSD
+
+The same image works for an SD card, a USB SSD and an NVMe SSD, but which
+drive a Pi starts from is set in the Pi, not in the image. If it does not
+start from the SSD, first remove any SD card, then boot once from a card with
+Raspberry Pi OS and check:
+
+* **Pi 4 and 5:** update the bootloader with `sudo rpi-eeprom-update -a`, then
+  choose the drive under `sudo raspi-config` → Advanced Options → Boot Order.
+* **Pi 5 with an NVMe adapter that is not a HAT+:** the Pi may not detect it
+  by itself. Add `PCIE_PROBE=1` with `sudo rpi-eeprom-config --edit`, and
+  `dtparam=pciex1` to `config.txt` on the SSD's boot partition.
+* **Pi 3:** USB only, no NVMe. USB boot may have to be enabled once with
+  `program_usb_boot_mode=1` in `config.txt` on an SD card, which cannot be
+  undone; see the
+  [Raspberry Pi documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html).
 
 An x86 PC that boots from the SSD has no workflow here yet: the scripts
 only produce VM disks plus a separate seed ISO.
