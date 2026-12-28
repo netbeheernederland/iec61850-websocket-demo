@@ -20,7 +20,7 @@ need() { command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 #   IMAGE_ARGS    the arguments that select this target, for messages
 #   IMAGE_SUMS    the downloaded checksum manifest
 parse_image_target() {
-  local os=ubuntu rpi=
+  local os= rpi=
   IMAGE_TARGET=vm
   IMAGE_ARGS=
   while [[ $# -gt 0 ]]; do
@@ -35,20 +35,23 @@ parse_image_target() {
         shift 2 ;;
       -h|--help)
         printf 'Usage: %s [--rpi 3|4|5] [--os ubuntu|raspios]\n' "$(basename "$0")"
-        printf 'Default: amd64 Ubuntu VM image. --rpi selects a flashable ARM64 Ubuntu image for a Raspberry Pi.\n'
-        printf -- '--os raspios selects Raspberry Pi OS Lite; its one image serves Pi 3, 4 and 5, so --rpi is optional.\n'
+        printf 'Without arguments: the amd64 Ubuntu VM image.\n'
+        printf -- '--rpi selects Raspberry Pi OS Lite; its one image serves Pi 3, 4 and 5 (same as --os raspios).\n'
+        printf -- '--os ubuntu --rpi 3|4|5 selects the Ubuntu image for that Raspberry Pi instead.\n'
         exit 0 ;;
       *) die "unknown argument: $1 (use --help)" ;;
     esac
   done
   IMAGE_BASE_OUTPUT="${IMAGES_DIR}/base-rti.qcow2"
   IMAGE_FORMAT=qcow2
+  # A Pi gets Raspberry Pi OS unless Ubuntu is asked for; the VMs are Ubuntu.
+  if [[ -z "$os" && -n "$rpi" ]]; then os=raspios; fi
   if [[ "$os" == raspios ]]; then
     IMAGE_TARGET=raspios
     IMAGE_ARGS="--os raspios"
   elif [[ -n "$rpi" ]]; then
     IMAGE_TARGET="rpi${rpi}"
-    IMAGE_ARGS="--rpi ${rpi}"
+    IMAGE_ARGS="--os ubuntu --rpi ${rpi}"
   fi
   IMAGE_SUMS="${IMAGES_DIR}/SHA256SUMS.${UBUNTU_RELEASE}.${IMAGE_TARGET}"
   if [[ "$IMAGE_TARGET" == raspios ]]; then

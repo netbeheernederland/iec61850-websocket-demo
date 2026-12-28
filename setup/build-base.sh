@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Bake a golden image: Ubuntu cloud image (or, for a Pi, Ubuntu's Pi image or
-# Raspberry Pi OS Lite with --os raspios) + docker, avahi/nss-mdns, Kea
+# Bake a golden image: Ubuntu cloud image (or, for a Pi, Raspberry Pi OS Lite,
+# or Ubuntu's Pi image with --os ubuntu) + docker, avahi/nss-mdns, Kea
 # (DHCPv4 + DDNS) and BIND preinstalled, so per-node cloud-init never has to
 # touch apt (fast, deterministic, works even if the VM has no outbound DNS at
 # boot). Kea and BIND stay disabled; only the edge's cloud-init enables them.

@@ -189,10 +189,10 @@ on first boot without a deploy step:
 ```bash
 setup/pi-user-data.sh --rpi 5 --hostname rti-fsp-pi5 \
   --role fsp --cp cp1 --model modules/fsp01/models/model_1.py
-# -> setup/images/rti-fsp-pi5.img; setup/images/base-rti-rpi5.img is unchanged
+# -> setup/images/rti-fsp-pi5.img; setup/images/base-rti-raspios.img is unchanged
 ```
 
-The base is Ubuntu Server 24.04; with `--os raspios` it is Raspberry Pi OS Lite.
+The base is Raspberry Pi OS Lite; with `--os ubuntu` it is Ubuntu Server 24.04.
 
 See [setup/README.md](setup/README.md#writing-an-image-to-an-sd-card-or-ssd).
 

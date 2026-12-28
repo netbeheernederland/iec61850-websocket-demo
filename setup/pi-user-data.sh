@@ -5,10 +5,10 @@
 # login disabled, and Raspberry Pi OS has no usable login at all, so without
 # this a flashed Pi cannot be reached.
 #
-#   ./pi-user-data.sh --rpi 5 [--hostname rti-pi5]   # images/base-rti-rpi5.img -> images/rti-pi5.img
-#   ./pi-user-data.sh --os raspios [--hostname rti-pi] # images/base-rti-raspios.img (Pi 3, 4 and 5) -> images/rti-pi.img
+#   ./pi-user-data.sh --rpi 5 [--hostname rti-pi5]   # Raspberry Pi OS: images/base-rti-raspios.img -> images/rti-pi5.img
+#   ./pi-user-data.sh --os ubuntu --rpi 5 [--hostname rti-pi5] # Ubuntu: images/base-rti-rpi5.img -> images/rti-pi5.img
 #   ./pi-user-data.sh --image FILE [--hostname NAME]  # any raw Pi image -> images/NAME.img
-#   ./pi-user-data.sh --boot-dir DIR [--hostname NAME] # a flashed card's mounted system-boot, in place
+#   ./pi-user-data.sh --boot-dir DIR [--hostname NAME] # a flashed card's mounted boot partition, in place
 #   ... --out FILE                                     # with --rpi/--os/--image: write the new image here
 #   ... --role so|fsp [--plugins LIST] [--cp CP] [--port PORT] [--model FILE]   # also start a role on first boot
 #
@@ -35,7 +35,7 @@ usage() {
 
 STAGE_SCRIPT="${SETUP_DIR}/../scripts/stage-rti-role.sh"
 
-image= boot_dir= hostname= out= os=ubuntu rpi=
+image= boot_dir= hostname= out= os= rpi=
 stage_args=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -57,11 +57,13 @@ while [[ $# -gt 0 ]]; do
     *) die "unknown argument: $1 (use --help)" ;;
   esac
 done
-# The base image; --image and --boot-dir name their target themselves.
-if [[ "$os" == raspios || -n "$rpi" ]]; then
+# The base image: Raspberry Pi OS (one for all models) unless Ubuntu is asked
+# for. --image and --boot-dir name their target themselves.
+if [[ -n "$os" || -n "$rpi" ]]; then
+  [[ "$os" != ubuntu || -n "$rpi" ]] || die "--os ubuntu needs --rpi 3, 4 or 5"
   [[ -z "$image" ]] || die "use either --rpi/--os or --image, not both"
-  if [[ "$os" == raspios ]]; then image="${IMAGES_DIR}/base-rti-raspios.img"
-  else image="${IMAGES_DIR}/base-rti-rpi${rpi}.img"; fi
+  if [[ "$os" == ubuntu ]]; then image="${IMAGES_DIR}/base-rti-rpi${rpi}.img"
+  else image="${IMAGES_DIR}/base-rti-raspios.img"; fi
   hostname="${hostname:-rti-pi${rpi}}"
 fi
 [[ -n "$image" || -n "$boot_dir" ]] || usage 1
