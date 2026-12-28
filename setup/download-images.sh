@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Download + checksum-verify the base OS image: the Ubuntu cloud image for the
-# demo VMs, or with --rpi / --os raspios a Raspberry Pi image. Idempotent: skips the
-# download when the local copy already matches the published SHA256.
+# demo VMs, or with --rpi a Raspberry Pi image (Raspberry Pi OS Lite, or Ubuntu
+# with --os ubuntu). Idempotent: skips the download when the local copy already
+# matches the published SHA256.
 set -euo pipefail
 source "$(dirname "$0")/lib/common.sh"
 load_config

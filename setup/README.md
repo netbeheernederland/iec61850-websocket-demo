@@ -62,7 +62,7 @@ Key differences from the root compose stack:
 setup/
   roles.env          # image, network, per-role sizing + tarball payload
   nodes.env          # the fleet: one line per VM
-  download-images.sh # fetch + verify the Ubuntu cloud image (--rpi, --os raspios: a Pi image)
+  download-images.sh # fetch + verify the Ubuntu cloud image (--rpi: a Pi image)
   build-base.sh      # -> images/base-rti.qcow2 (docker, avahi, Kea, BIND baked in)
   build-tarballs.sh  # docker save rti-* -> images/*.tar
   render.sh          # certs + templates -> build/<node>/{user-data,meta-data,spec,compose.yaml}
@@ -97,10 +97,11 @@ sudo apt install qemu-utils libguestfs-tools curl ca-certificates xz-utils
 The build also requires:
 
 * An x86-64 host for the default amd64 VM image. Raspberry Pi images
-  (`--rpi 3`, `--rpi 4` or `--rpi 5`) build natively with libguestfs on an
-  ARM64 host, or on an x86-64 host through `qemu-user-static` emulation
-  and `sudo` (see [Raspberry Pi base images](#raspberry-pi-3-4-and-5-base-images)).
-  Raspberry Pi OS Lite (`--os raspios`) needs `sudo` on both.
+  (`--rpi 3`, `--rpi 4` or `--rpi 5`) need `sudo`, and on an x86-64 host
+  `qemu-user-static` emulation
+  (see [Raspberry Pi base images](#raspberry-pi-3-4-and-5-base-images)).
+  Only Ubuntu's (`--os ubuntu`) build with libguestfs, without `sudo`, on an
+  ARM64 host.
 * Internet access and working DNS for package installation inside the image.
 * Writable space in `setup/images/`; allow roughly 10–15 GB for downloading
   and building one target, with additional space for each retained image.
@@ -120,7 +121,7 @@ and rerun the build as your normal user:
 
 ```bash
 sudo chmod 0644 /boot/vmlinuz*
-./build-base.sh               # or ./build-base.sh --rpi 3|4|5
+./build-base.sh               # on ARM64 also ./build-base.sh --os ubuntu --rpi 3|4|5
 ```
 
 This makes the host kernel images readable; it does not change the guest
@@ -196,78 +197,72 @@ remains available if you prefer to mint them with a local `cfssl`.
 
 ### Raspberry Pi 3, 4 and 5 base images
 
-Select a model with the same argument when downloading and building:
+The Pi images are based on Raspberry Pi OS Lite (64-bit, Debian 13). Pass
+`--rpi` to each step:
 
 ```bash
-./download-images.sh --rpi 3
-./build-base.sh --rpi 3        # images/base-rti-rpi3.img
-./download-images.sh --rpi 4
-./build-base.sh --rpi 4        # images/base-rti-rpi4.img
 ./download-images.sh --rpi 5
-./build-base.sh --rpi 5        # images/base-rti-rpi5.img
+./build-base.sh --rpi 5                        # images/base-rti-raspios.img
+./pi-user-data.sh --rpi 5 --hostname rti-pi5   # images/rti-pi5.img
 ```
 
-All three use Ubuntu's shared preinstalled ARM64 Raspberry Pi server image;
-the downloader resolves the current 24.04 point release from `SHA256SUMS`
-and verifies the compressed download. Building also needs `xz`. The output
-is a standalone raw disk image, including Pi boot firmware, suitable for
-flashing to an SD card or USB disk. Pi 3 means the 64-bit-capable 3B/3B+.
-
-How the image is customised depends on the host:
-
-* **ARM64 host:** `virt-customize` runs the package install natively, as for
-  the VM image.
-* **x86-64 host:** the script loop-mounts the image with `sudo`, chroots
-  into it and lets the kernel run ARM64 binaries through qemu-user. Install
-  the emulator and the partitioning tools once:
-
-  ```bash
-  sudo apt install qemu-user-static parted e2fsprogs
-  ```
-
-  The script checks that `qemu-aarch64` is registered with binfmt_misc
-  (with the `F` flag) before it starts. Emulation is slow: expect 20 minutes
-  or more for the upgrade and Docker install. The image's root partition
-  is grown by 2 GB first (`RPI_IMAGE_GROW=…` to change), and cloud-init
-  still expands it to the full card on first boot. If the build is
-  interrupted, the script unmounts the image and detaches the loop device.
-
-On both paths `flash-kernel` is rerun after the upgrade, so any newer
-kernel and initrd are copied to the boot partition.
-
-#### Raspberry Pi OS Lite instead of Ubuntu
-
-Ubuntu is the default. Add `--os raspios` to each step to use Raspberry Pi OS
-Lite (64-bit, Debian 13) as the base instead:
-
-```bash
-./download-images.sh --os raspios
-./build-base.sh --os raspios                      # images/base-rti-raspios.img
-./pi-user-data.sh --os raspios --hostname rti-pi5 # images/rti-pi5.img
-```
-
-One image serves Pi 3, 4 and 5, so `--rpi` is optional here and only changes
-the default hostname. The per-Pi image has the same login, hostname and
-`--role` options as with Ubuntu, and is flashed to an SD card or SSD the same
-way. The differences are in the build:
+One image serves Pi 3, 4 and 5, so one download and build is enough for all
+of them; the model only changes the default hostname in `pi-user-data.sh`.
+`--os raspios` without a model does the same. Pi 3 means the 64-bit-capable
+3B/3B+. The output is a standalone raw disk image, including Pi boot
+firmware, suitable for flashing to an SD card or SSD.
 
 * The downloader takes the newest release and verifies it against the
   `.sha256` published with it. Set `RASPIOS_URL` to the URL of a specific
   `.img.xz` to pin a release.
-* It always builds in a chroot with `sudo`, on ARM64 hosts too (without
-  emulation there), because the root partition has to grow before anything
-  fits.
 * Docker and Compose come from Debian (`docker.io`, `docker-cli`,
-  `docker-compose`), so their versions differ from Ubuntu's.
+  `docker-compose`).
 * SSH, I2C and SPI, off by default in Raspberry Pi OS, are switched on, and
   its first-boot dialog asking for a user name is switched off.
 
-These commands bake the base OS and packages. The boot partition still has
-Ubuntu's stock cloud-init, whose only user is `ubuntu`, with password SSH
-login disabled, so make an image with a login for each Pi:
+The script loop-mounts the image with `sudo` and installs the packages in a
+chroot. Building also needs `xz` and the partitioning tools; an x86-64 host
+runs the ARM64 binaries through qemu-user, so install the emulator there too:
 
 ```bash
-./pi-user-data.sh --rpi 5 --hostname rti-pi5   # images/base-rti-rpi5.img -> images/rti-pi5.img
+sudo apt install qemu-user-static parted e2fsprogs
+```
+
+On x86-64 the script checks that `qemu-aarch64` is registered with
+binfmt_misc (with the `F` flag) before it starts. Emulation is slow: expect
+20 minutes or more for the upgrade and Docker install. The image's root
+partition is grown by 2 GB first (`RPI_IMAGE_GROW=…` to change), and it still
+expands to the full card or SSD on first boot. If the build is interrupted,
+the script unmounts the image and detaches the loop device.
+
+#### Ubuntu instead of Raspberry Pi OS Lite
+
+Add `--os ubuntu` to each step to use Ubuntu Server 24.04 as the base:
+
+```bash
+./download-images.sh --os ubuntu --rpi 5
+./build-base.sh --os ubuntu --rpi 5                      # images/base-rti-rpi5.img
+./pi-user-data.sh --os ubuntu --rpi 5 --hostname rti-pi5 # images/rti-pi5.img
+```
+
+`--rpi` is required here, and each model has its own base image. The per-Pi
+image has the same login, hostname and `--role` options. The differences are
+in the build:
+
+* The downloader resolves the current 24.04 point release from `SHA256SUMS`;
+  the download is shared by all models.
+* On an ARM64 host `virt-customize` runs the package install natively, as for
+  the VM image. An x86-64 host uses the chroot described above.
+* `flash-kernel` is rerun after the upgrade, so any newer kernel and initrd
+  are copied to the boot partition.
+
+#### A login for each Pi
+
+The base images have no usable SSH login, so make an image with one for each
+Pi, as in the last step above:
+
+```bash
+./pi-user-data.sh --rpi 5 --hostname rti-pi5   # images/base-rti-raspios.img -> images/rti-pi5.img
 ```
 
 This copies the base image to `images/<hostname>.img` (or `--out FILE`) and
@@ -275,9 +270,9 @@ writes `user-data` into the copy, creating `rti` (sudo, docker, i2c) with
 `SSH_PUBKEY` and the hostname, without root (needs `mtools`). The base image
 is never changed, so one `build-base.sh` serves every Pi; rerunning for the
 same hostname replaces its image. Each copy takes the base image's size on
-disk (about 4 GB). Add `--role` to have the Pi start its role on first boot
+disk (about 3 GB, or 4 GB for Ubuntu). Add `--role` to have the Pi start its role on first boot
 too (see the next section). For a card that is already flashed, mount its
-`system-boot` partition (`bootfs` on Raspberry Pi OS) and pass `--boot-dir <mountpoint>` instead; that
+`bootfs` partition (`system-boot` on Ubuntu) and pass `--boot-dir <mountpoint>` instead; that
 writes in place, and also changes the meta-data instance id so cloud-init
 applies it on the next boot. The Pi takes its address by DHCP on `eth0`; it then answers as
 `<hostname>.local`.
@@ -303,7 +298,7 @@ For a Raspberry Pi, with Pi 5 as the example:
 
 ```bash
 ./download-images.sh --rpi 5
-./build-base.sh --rpi 5                          # images/base-rti-rpi5.img
+./build-base.sh --rpi 5                          # images/base-rti-raspios.img
 ../scripts/build-rti-demo.sh                     # base + plugin images, amd64 and arm64
 ./pi-user-data.sh --rpi 5 --hostname rti-fsp-pi5 \
   --role fsp --cp cp1 --model ../modules/fsp01/models/model_1.py
