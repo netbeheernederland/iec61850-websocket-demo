@@ -85,6 +85,15 @@ echo rti-base > /etc/hostname
 #   see a first boot, which makes new SSH host keys and grows the filesystem.
 #   A first boot also applies the unit presets, whose default is to enable, so
 #   the services to keep off are listed in a preset too.
+# - The DSI touch display is natively portrait, so its console, and with it the
+#   boot log, is turned to landscape: 90 degrees clockwise, which is 270 to
+#   the kernel, as DRM counts counterclockwise. The kernel ignores rotate=
+#   without a mode, and the mode must be the panel's own (RPI_DSI_MODE).
+#   A Pi 5 has two display ports, DSI-1 and DSI-2; HDMI is not affected unless
+#   it is used together with the DSI display.
+RPI_DSI_MODE="${RPI_DSI_MODE:-1200x1920}"
+[[ "$RPI_DSI_MODE" =~ ^[0-9]+x[0-9]+$ ]] || die "RPI_DSI_MODE must be <width>x<height>: ${RPI_DSI_MODE}"
+RPI_DSI_CMDLINE="video=DSI-1:${RPI_DSI_MODE},rotate=270 video=DSI-2:${RPI_DSI_MODE},rotate=270"
 RASPIOS_GUEST_SCRIPT="
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
@@ -99,6 +108,8 @@ systemctl disable userconfig ${EDGE_SERVICES}
 sed -ri 's/^#(dtparam=(i2c_arm|spi)=on)\$/\1/' /boot/firmware/config.txt
 grep -qx dtparam=i2c_arm=on /boot/firmware/config.txt
 grep -qx dtparam=spi=on /boot/firmware/config.txt
+sed -i '1s/\$/ ${RPI_DSI_CMDLINE}/' /boot/firmware/cmdline.txt
+grep -q '${RPI_DSI_CMDLINE}\$' /boot/firmware/cmdline.txt
 echo i2c-dev > /etc/modules-load.d/i2c-dev.conf
 rm -f /etc/ssh/ssh_host_*_key*
 echo uninitialized > /etc/machine-id

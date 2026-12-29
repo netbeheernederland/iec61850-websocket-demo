@@ -219,6 +219,17 @@ firmware, suitable for flashing to an SD card or SSD.
   `docker-compose`).
 * SSH, I2C and SPI, off by default in Raspberry Pi OS, are switched on, and
   its first-boot dialog asking for a user name is switched off.
+* The console, including the boot log, is in landscape on a natively portrait
+  DSI touch display: `cmdline.txt` gets `video=DSI-1:1200x1920,rotate=270` and
+  the same for `DSI-2`, the second port of a Pi 5. The size must be the
+  panel's own, or the picture is wrong. The default is for the 10.1" display;
+  build with `RPI_DSI_MODE=720x1280` for the 5" and 7" Touch Display 2. On a
+  Pi, `cat /sys/class/drm/card*-DSI-*/modes` shows it (without these entries
+  in `cmdline.txt`). The kernel counts counterclockwise, so 270 is a quarter
+  turn clockwise; use `rotate=90` if the display is mounted the other way
+  round. Remove both entries for a natively landscape DSI display, such as
+  the first Touch Display (800x480). An HDMI monitor is only affected when
+  used together with the DSI display.
 
 The script loop-mounts the image with `sudo` and installs the packages in a
 chroot. Building also needs `xz` and the partitioning tools; an x86-64 host
